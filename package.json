@@ -1,15 +1,46 @@
 {
   "name": "gsc-mcp-server",
-  "version": "1.0.0",
-  "description": "Local Google Search Console MCP Server for SEO optimization (CTR, Striking Distance, URL Inspection, Sitemaps)",
+  "version": "2.0.0",
+  "description": "MCP server for Google Search Console: complete analytics, index coverage audit, canonical/duplicate detection, Core Web Vitals, GA4, Bing and a site crawler for AI coding agents",
   "type": "module",
-  "bin": {
-    "gsc-mcp-server": "./dist/index.js"
+  "license": "MIT",
+  "author": "SoloDevAbu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SoloDevAbu/gsc-mcp-server.git"
   },
+  "homepage": "https://github.com/SoloDevAbu/gsc-mcp-server#readme",
+  "bugs": {
+    "url": "https://github.com/SoloDevAbu/gsc-mcp-server/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "google-search-console",
+    "seo",
+    "claude-code",
+    "cursor",
+    "core-web-vitals",
+    "ga4",
+    "bing-webmaster",
+    "indexnow"
+  ],
+  "bin": {
+    "gsc-mcp-server": "./dist/index.js",
+    "gsc-mcp-daily": "./dist/daily.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    ".env.example"
+  ],
   "scripts": {
     "build": "tsc",
     "dev": "tsx watch src/index.ts",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "daily": "node dist/daily.js",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -20,5 +51,8 @@
     "@types/node": "^22.0.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=22.5"
   }
 }
