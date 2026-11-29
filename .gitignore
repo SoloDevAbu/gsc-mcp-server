@@ -1,6 +1,28 @@
+# Dependencies and build output
 node_modules/
 dist/
+
+# Secrets and credentials
 .env
+.env.*
+!.env.example
 *.json.key
 service-account*.json
+*-service-account*.json
+credentials*.json
+
+# Site-specific reports and notes (generated per property, never commit)
+*_REPORT.md
+GAPS.md
+reports/
+.gsc-mcp/
+*.db
+*.db-wal
+*.db-shm
+
+# OS / editor
 .DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
