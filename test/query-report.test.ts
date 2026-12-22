@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { GscService } from "../src/gsc-client.js";
 import type { AnalyticsRow } from "../src/lib/analytics.js";
 import { addDays, daysAgo } from "../src/lib/dates.js";
-import { automationVerdict, buildQueryReport, classifyIntent, queryReport, type Intent } from "../src/lib/query-report.js";
+import { automationVerdict, buildQueryReport, classifyIntent, queryReport, siteMix, type Intent } from "../src/lib/query-report.js";
 
 delete process.env.GSC_CTR_CURVE;
 delete process.env.GSC_BRAND_REGEX;
@@ -20,8 +20,10 @@ const STEADY = [100, 104, 98, 101, 99, 103, 95];
 const UNEVEN = [10, 300, 20, 250, 15, 90, 15];
 const ONE_PLACE = places([["aaa", "DESKTOP", 500], ["bbb", "DESKTOP", 200]]);
 const SPREAD = places([["aaa", "DESKTOP", 200], ["bbb", "MOBILE", 200], ["ccc", "DESKTOP", 150], ["ddd", "MOBILE", 150]]);
-const judge = (over: Partial<AnalyticsRow>, where = ONE_PLACE, when = daily(STEADY), min = 100) =>
-  automationVerdict(row({ impressions: 700, position: 7, ...over }), where, when, min);
+/** A site with a broad mix: no device or country pair dominates. */
+const BROAD = places([["aaa", "DESKTOP", 3000], ["bbb", "MOBILE", 3000], ["ccc", "DESKTOP", 2000], ["ddd", "MOBILE", 2000]]);
+const judge = (over: Partial<AnalyticsRow>, where = ONE_PLACE, when = daily(STEADY), min = 100, site = BROAD) =>
+  automationVerdict(row({ impressions: 700, position: 7, ...over }), where, when, siteMix(site), min);
 
 test("classifyIntent puts each search in one group", () => {
   const cases: Array<[string, Intent]> = [
@@ -91,6 +93,36 @@ test("a normal working week is not unusually steady, and missing days count as z
   assert.equal(judge({}, SPREAD, daily([100, 100, 0, 100, 100, 100, 100])).signals.steadyDaily.hit, false);
 });
 
+test("a single-country, mostly mobile site doesn't get its ordinary searches flagged", () => {
+  const local = places([["aaa", "MOBILE", 9400], ["aaa", "DESKTOP", 400], ["bbb", "MOBILE", 200]]);
+  const search = places([["aaa", "MOBILE", 384], ["aaa", "DESKTOP", 16]]);
+  const v = judge({ impressions: 400, position: 4 }, search, [], 100, local);
+  assert.equal(v.passedGate, true);
+  assert.deepEqual([v.signals.oneDevice.hit, v.signals.twoCountries.hit], [null, null]);
+  assert.equal(v.signals.oneDevice.share, 0.96);
+  assert.equal(v.signals.twoCountries.siteShare, 0.98);
+  assert.equal(v.likelyAutomated, false);
+});
+
+test("on that same site, a search from elsewhere still stands out", () => {
+  const local = places([["aaa", "MOBILE", 9400], ["aaa", "DESKTOP", 400], ["bbb", "MOBILE", 200]]);
+  const v = judge({}, places([["yyy", "DESKTOP", 500], ["zzz", "DESKTOP", 200]]), daily(UNEVEN), 100, local);
+  assert.deepEqual([v.signals.oneDevice.hit, v.signals.twoCountries.hit], [true, true]);
+  assert.equal(v.likelyAutomated, true);
+});
+
+test("a share must be clearly above the site's own", () => {
+  const site = places([["aaa", "DESKTOP", 8800], ["bbb", "MOBILE", 1200]]);
+  const v = judge({}, places([["aaa", "DESKTOP", 670], ["ccc", "MOBILE", 30]]), [], 100, site);
+  assert.equal(v.signals.oneDevice.hit, false, "96% against 87% is not clear enough");
+});
+
+test("a big search is compared with the rest of the site, not with itself", () => {
+  const site = [...ONE_PLACE, ...places([["ccc", "MOBILE", 300]])];
+  assert.equal(judge({}, ONE_PLACE, [], 100, site).signals.oneDevice.siteShare, 0);
+  assert.equal(judge({}, ONE_PLACE, [], 100, ONE_PLACE).signals.oneDevice.hit, null, "nothing else to compare with");
+});
+
 test("signals without enough data are null and never count", () => {
   const none = judge({}, [], []);
   assert.deepEqual([none.signals.oneDevice.hit, none.signals.twoCountries.hit, none.signals.steadyDaily.hit], [null, null, null]);
@@ -110,6 +142,7 @@ const input = {
   // Deliberately different sums: only the query rows may feed the totals.
   countryDeviceRows: places([["aaa", "DESKTOP", 650], ["bbb", "DESKTOP", 5]], "alternatives to widgetdb"),
   dateRows: daily(STEADY, "alternatives to widgetdb"),
+  siteRows: BROAD,
   pageRows: [
     row({ query: "alternatives to widgetdb", page: "https://example.com/a", impressions: 900 }),
     row({ query: "alternatives to widgetdb", page: "https://example.com/b", impressions: 20 }),
@@ -133,18 +166,35 @@ test("flagged searches leave their intent group's list but keep their numbers an
   const dev = r.intents.find((i) => i.intent === "dev_tool_research")!;
   assert.equal(dev.likelyAutomated.impressions, 700);
   assert.deepEqual(dev.topSearches, []);
-  assert.equal(r.likelyAutomatedSearches[0].query, "alternatives to widgetdb");
-  assert.equal(r.likelyAutomatedSearches[0].topPage, "https://example.com/a");
-  assert.equal(r.likelyAutomatedSearches[0].signals.oneDevice.hit, true);
+  assert.equal(r.likelyAutomatedSearches.searches[0].query, "alternatives to widgetdb");
+  assert.equal(r.likelyAutomatedSearches.searches[0].topPage, "https://example.com/a");
+  assert.equal(r.likelyAutomatedSearches.searches[0].signals.oneDevice.hit, true);
+});
+
+test("a cut-off list says how many are missing", () => {
+  const names = ["alternatives to widgetdb", "alternatives to gadgetdb", "alternatives to gizmodb"];
+  const many = {
+    ...input,
+    queryRows: names.map((query) => row({ query, impressions: 700, position: 7 })),
+    countryDeviceRows: names.flatMap((n) => places([["aaa", "DESKTOP", 700]], n)),
+    dateRows: names.flatMap((n) => daily(STEADY, n)),
+  };
+  const { likelyAutomatedSearches: l } = buildQueryReport(many, { brand: BRAND, minImpressions: 100, limit: 1 });
+  assert.deepEqual([l.count, l.omitted, l.searches.length], [3, 2, 1]);
+});
+
+test("cut-off query rows are not passed off as anonymised searches", () => {
+  const r = buildQueryReport({ ...input, queryRowsTruncated: true }, { brand: BRAND, minImpressions: 100, limit: 10 });
+  assert.equal(r.totals.anonymised, undefined);
 });
 
 test("an empty property gives zeros, not errors", () => {
   const r = buildQueryReport(
-    { totals: { clicks: 0, impressions: 0, ctrPercent: 0, position: 0 }, queryRows: [], countryDeviceRows: [], dateRows: [], pageRows: [] },
+    { totals: { clicks: 0, impressions: 0, ctrPercent: 0, position: 0 }, queryRows: [], countryDeviceRows: [], dateRows: [], pageRows: [], siteRows: [] },
     { brand: BRAND, minImpressions: 100, limit: 10 }
   );
   assert.equal(r.totals.propertyWithoutLikelyAutomated.ctrPercent, 0);
-  assert.equal(r.totals.anonymised.shareOfPropertyImpressions, 0);
+  assert.equal(r.totals.anonymised?.shareOfPropertyImpressions, 0);
 });
 
 test("queryReport fetches each breakdown and ignores unfinished days for steadiness", async () => {
@@ -157,6 +207,7 @@ test("queryReport fetches each breakdown and ignores unfinished days for steadin
     "query,country,device": [{ keys: ["alternatives to widgetdb", "aaa", "DESKTOP"], impressions: 850 }],
     "query,date": steadyThenPartial.map((impressions, i) => ({ keys: ["alternatives to widgetdb", addDays(start, i)], impressions })),
     "query,page": [{ keys: ["alternatives to widgetdb", "https://example.com/a"], impressions: 900 }],
+    "country,device": [{ keys: ["aaa", "DESKTOP"], impressions: 900 }, { keys: ["bbb", "MOBILE"], impressions: 300 }],
   };
   const svc = {
     site: async () => "sc-domain:example.com",
@@ -168,8 +219,8 @@ test("queryReport fetches each breakdown and ignores unfinished days for steadin
   } as unknown as GscService;
   const r = await queryReport(svc, { days: 28, minImpressions: 100, limit: 10 });
   assert.deepEqual(asked.sort(), Object.keys(rowsFor).sort());
-  assert.equal(r.likelyAutomatedSearches.length, 1);
-  assert.ok(r.likelyAutomatedSearches[0].signals.steadyDaily.to! <= daysAgo(3));
+  assert.equal(r.likelyAutomatedSearches.count, 1);
+  assert.ok(r.likelyAutomatedSearches.searches[0].signals.steadyDaily.to! <= daysAgo(3));
   assert.match(r.notes.join(" "), /never proof/);
   assert.match(r.notes.join(" "), /anonymised/);
 });

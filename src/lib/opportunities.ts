@@ -11,7 +11,7 @@ import {
 } from "./analytics.js";
 import { addDays, daysAgo } from "./dates.js";
 import { expectedCtrPercent } from "./ctr-curve.js";
-import { AutomatedSearch, describeLeftOut, findLikelyAutomated } from "./query-report.js";
+import { AutomationLookup, describeLeftOut, findLikelyAutomated } from "./query-report.js";
 import { getInspections } from "./store.js";
 import { VARIANT_FIX, VariantIssue, normalizeKey, originOf, preferredOrigin, variantIssues } from "./urls.js";
 
@@ -42,7 +42,7 @@ interface ExcludeAutomated {
   /** Leave out likely automated searches (default true). Only web search can be judged. */
   excludeLikelyAutomated?: boolean;
   /** Already found for the same site, days and dataState (the full audit shares one lookup). */
-  automated?: Promise<AutomatedSearch[]>;
+  automated?: Promise<AutomationLookup>;
 }
 
 /** Query+page rows plus the likely automated searches to leave out. */
@@ -50,19 +50,19 @@ async function rowsAndAutomated(svc: GscService, p: Base & ExcludeAutomated) {
   const judge = p.excludeLikelyAutomated !== false && (p.searchType ?? "web") === "web";
   await svc.site(p.siteUrl);
   const scope = { siteUrl: p.siteUrl, days: p.days, dataState: p.dataState };
-  const [data, automated] = await Promise.all([
+  const [data, lookup] = await Promise.all([
     queryPageRows(svc, p),
-    judge ? (p.automated ?? findLikelyAutomated(svc, scope)) : [],
+    judge ? (p.automated ?? findLikelyAutomated(svc, scope)) : undefined,
   ]);
-  const names = new Set(automated.map((a) => a.query));
+  const names = new Set(lookup?.searches.map((a) => a.query));
   return {
     data,
     isAutomated: (r: AnalyticsRow) => names.has(r.query ?? ""),
     /** Describes the automated searches among rows that would otherwise be in the report. */
     leftOut: (rows: AnalyticsRow[]) => {
-      if (!judge) return undefined;
+      if (!lookup) return undefined;
       const hit = new Set(rows.map((r) => r.query));
-      return describeLeftOut(automated.filter((a) => hit.has(a.query)));
+      return describeLeftOut(lookup, lookup.searches.filter((a) => hit.has(a.query)));
     },
   };
 }
@@ -136,7 +136,7 @@ export async function findStrikingDistance(
   const matching = brandFilter(data.siteUrl, data.rows, p.excludeBrand, p.brandRegex);
   const all = matching.filter((r) => !isAutomated(r));
   const byPage = new Map<string, AnalyticsRow[]>();
-  for (const r of all) {
+  for (const r of matching) {
     const list = byPage.get(r.page ?? "") ?? [];
     list.push(r);
     byPage.set(r.page ?? "", list);
@@ -152,7 +152,7 @@ export async function findStrikingDistance(
       .filter((o) => o.query !== r.query)
       .sort((a, b) => b.impressions - a.impressions)
       .slice(0, 5)
-      .map((o) => ({ query: o.query, impressions: o.impressions, position: o.position })),
+      .map((o) => ({ query: o.query, impressions: o.impressions, position: o.position, ...(isAutomated(o) && { likelyAutomated: true }) })),
     recommendedAction:
       "Add a dedicated H2/H3 section for this query, deepen entity coverage, add FAQ JSON-LD, and add internal links with descriptive anchors from related pages.",
   }));

@@ -143,13 +143,15 @@ If you'd rather not use `.env`, add `"env": { "GOOGLE_APPLICATION_CREDENTIALS": 
 
 ### Query report
 `gsc_query_report` flags a search as **likely automated** only when it had **zero clicks**, at least `minImpressions` (default 100) and at least 10 expected clicks for its position, **and** at least two of these hold:
-- 95% or more of impressions on one device type
-- 70% or more from two countries
+- 95% or more of impressions on one device type, and at least 10 points above the rest of the site's share for that device
+- 70% or more from two countries, and at least 25 points above the rest of the site's share for those countries
 - unusually steady daily volume in its busiest 7 days (standard deviation at most 25% of the mean)
 
-It is a judgement, never proof: a weak title or an answer shown on the results page can also mean zero clicks. Every flagged search is returned with its signals, and so are zero-click searches that met the first test but not the second (`zeroClickNotFlagged`). Rare searches that Google anonymises are counted in the property totals but can't be classified. Counts come from query-only rows, because adding device, country or date changes the numbers.
+When the site itself is already that concentrated (a local or mostly mobile site, say), the device or country signal is `null`, meaning it can't tell, and doesn't count.
 
-`gsc_find_low_ctr_opportunities`, `gsc_find_striking_distance_keywords` and `gsc_full_site_audit` leave these searches out by default, because a better title wins no clicks from an automated tool. What was left out, with its impressions and signals, is in `likelyAutomatedLeftOut`. Set `excludeLikelyAutomated: false` to keep them in. Only web search is judged, and totals, sections and period comparisons still include them.
+It is a judgement, never proof: a weak title or an answer shown on the results page can also mean zero clicks. Flagged searches are listed with their signals (`likelyAutomatedSearches`), and so are zero-click searches that met the first test but not the second (`zeroClickNotFlagged`). Each list shows the biggest `limit` searches (default 20), with the full `count` and how many were `omitted`; the totals always include all of them. Rare searches that Google anonymises are counted in the property totals but can't be classified. Counts come from query-only rows, because adding device, country or date changes the numbers.
+
+`gsc_find_low_ctr_opportunities`, `gsc_find_striking_distance_keywords` and `gsc_full_site_audit` leave these searches out by default, because a better title wins no clicks from an automated tool. What was left out, with its impressions and signals, is in `likelyAutomatedLeftOut`. Striking distance still shows them under `otherQueriesForPage`, marked `likelyAutomated`. If the check fails, the report carries on without leaving anything out and says `checked: false`; if the row limit is reached, `allJudged` is `false`. Set `excludeLikelyAutomated: false` to keep them in. Only web search is judged, and totals, sections and period comparisons still include them.
 
 Intent comes from wording. "Competitor alternatives" means rival launch platforms such as Product Hunt or BetaList (change the list with `competitorRegex`); "alternatives to docker" is developer-tool research.
 

@@ -72,6 +72,13 @@ export const AUTOMATION_RULES = {
   deviceShare: 0.95,
   topTwoCountryShare: 0.7,
   /**
+   * A share also has to be this far above the rest of the site's share for the same device
+   * or countries, so a local or mostly mobile site doesn't get its real searches flagged.
+   * Countries get more room because they differ more between ordinary searches.
+   */
+  deviceShareAboveSite: 0.1,
+  countryShareAboveSite: 0.25,
+  /**
    * Daily volume is judged in the busiest run of this many days, because automated
    * searches tend to start and stop abruptly and quiet days around them hide the pattern.
    */
@@ -86,11 +93,15 @@ export const AUTOMATION_RULES = {
   minSignals: 2,
 } as const;
 
-/** null = not enough data to judge; never counts towards the verdict. */
+/**
+ * null = can't tell: too little data, or the site itself is already so concentrated that no
+ * search could stand out. Never counts towards the verdict. `siteShare` is the rest of the
+ * site's share for the same device or countries.
+ */
 export interface AutomationSignals {
   expectedClicks: number;
-  oneDevice: { hit: boolean | null; device?: string; share?: number };
-  twoCountries: { hit: boolean | null; countries?: string[]; share?: number };
+  oneDevice: { hit: boolean | null; device?: string; share?: number; siteShare?: number };
+  twoCountries: { hit: boolean | null; countries?: string[]; share?: number; siteShare?: number };
   steadyDaily: { hit: boolean | null; from?: string; to?: string; meanPerDay?: number; variation?: number; shareOfVolume?: number };
 }
 
@@ -113,6 +124,48 @@ function shares(rows: AnalyticsRow[], key: "device" | "country") {
   return [...by.entries()]
     .sort((a, b) => b[1] - a[1])
     .map(([name, impressions]) => ({ name, share: total ? impressions / total : 0 }));
+}
+
+export interface SiteMix {
+  total: number;
+  device: Map<string, number>;
+  country: Map<string, number>;
+}
+
+/** The property's own impressions by device and country, from rows without a query. */
+export function siteMix(rows: AnalyticsRow[]): SiteMix {
+  const mix: SiteMix = { total: 0, device: new Map(), country: new Map() };
+  for (const r of rows) {
+    mix.total += r.impressions;
+    for (const key of ["device", "country"] as const)
+      mix[key].set(r[key] ?? "", (mix[key].get(r[key] ?? "") ?? 0) + r.impressions);
+  }
+  return mix;
+}
+
+/** Is the search concentrated on its top values, and clearly more so than the rest of the site? */
+function concentration(
+  rows: AnalyticsRow[],
+  key: "device" | "country",
+  top: number,
+  site: SiteMix,
+  minShare: number,
+  minAboveSite: number
+) {
+  const names = shares(rows, key).slice(0, top);
+  const share = names.reduce((n, x) => n + x.share, 0);
+  const own = rows.reduce((n, r) => n + r.impressions, 0);
+  // The search itself is taken out, so a big one isn't compared with its own traffic.
+  const rest = site.total - own;
+  const inSite = names.reduce((n, x) => n + (site[key].get(x.name) ?? 0), 0) - share * own;
+  const siteShare = rest > 0 ? Math.min(1, Math.max(0, inSite / rest)) : undefined;
+  const canStandOut = siteShare !== undefined && siteShare <= 1 - minAboveSite;
+  return {
+    names: names.map((x) => x.name),
+    hit: canStandOut ? share >= minShare && share - siteShare >= minAboveSite : null,
+    share: round(share),
+    siteShare: siteShare === undefined ? undefined : round(siteShare),
+  };
 }
 
 /** Steadiness over the busiest window. Days without a row count as zero. */
@@ -158,23 +211,23 @@ export function automationVerdict(
   metrics: Metrics,
   countryDeviceRows: AnalyticsRow[],
   dateRows: AnalyticsRow[],
+  site: SiteMix,
   minImpressions: number
 ): AutomationVerdict {
   const R = AUTOMATION_RULES;
   const expectedClicks = expectedClicksFor(metrics);
   const covered = countryDeviceRows.reduce((a, r) => a + r.impressions, 0);
   const enough = covered > 0 && covered >= metrics.impressions * R.minBreakdownCoverage;
-  const device = shares(countryDeviceRows, "device")[0];
-  const countries = shares(countryDeviceRows, "country").slice(0, 2);
-  const countryShare = countries.reduce((a, c) => a + c.share, 0);
+  const device = concentration(countryDeviceRows, "device", 1, site, R.deviceShare, R.deviceShareAboveSite);
+  const country = concentration(countryDeviceRows, "country", 2, site, R.topTwoCountryShare, R.countryShareAboveSite);
 
   const signals: AutomationSignals = {
     expectedClicks: round(expectedClicks, 1),
     oneDevice: enough
-      ? { hit: device.share >= R.deviceShare, device: device.name, share: round(device.share) }
+      ? { hit: device.hit, device: device.names[0], share: device.share, siteShare: device.siteShare }
       : { hit: null },
     twoCountries: enough
-      ? { hit: countryShare >= R.topTwoCountryShare, countries: countries.map((c) => c.name), share: round(countryShare) }
+      ? { hit: country.hit, countries: country.names, share: country.share, siteShare: country.siteShare }
       : { hit: null },
     steadyDaily: dailySteadiness(dateRows),
   };
@@ -192,6 +245,10 @@ export interface QueryReportInput {
   countryDeviceRows: AnalyticsRow[];
   dateRows: AnalyticsRow[];
   pageRows: AnalyticsRow[];
+  /** Property rows by country and device, without a query: the site's own mix. */
+  siteRows: AnalyticsRow[];
+  /** The query rows hit the row limit, so what is missing isn't only anonymised searches. */
+  queryRowsTruncated?: boolean;
 }
 
 function groupByQuery(rows: AnalyticsRow[]) {
@@ -214,6 +271,7 @@ export function buildQueryReport(
   const countryDevice = groupByQuery(input.countryDeviceRows);
   const dates = groupByQuery(input.dateRows);
   const pages = groupByQuery(input.pageRows);
+  const site = siteMix(input.siteRows);
 
   const items = input.queryRows.map((row) => {
     const query = row.query ?? "";
@@ -225,7 +283,7 @@ export function buildQueryReport(
       row,
       topPage: top?.page,
       intent: classifyIntent(query, p.brand, p.rivals),
-      verdict: automationVerdict(row, countryDevice.get(query) ?? [], dates.get(query) ?? [], p.minImpressions),
+      verdict: automationVerdict(row, countryDevice.get(query) ?? [], dates.get(query) ?? [], site, p.minImpressions),
     };
   });
   type Item = (typeof items)[number];
@@ -247,6 +305,13 @@ export function buildQueryReport(
     signals: i.verdict.signals,
   });
 
+  /** The biggest `limit` searches, and how many more there are. */
+  const capped = (list: Item[]) => ({
+    count: list.length,
+    omitted: Math.max(0, list.length - p.limit),
+    searches: list.slice(0, p.limit).map(withSignals),
+  });
+
   const flagged = items.filter((i) => i.verdict.likelyAutomated).sort(byVolume);
   const rest = items.filter((i) => !i.verdict.likelyAutomated);
   const suspectsNotFlagged = rest.filter((i) => i.verdict.passedGate).sort(byVolume);
@@ -265,14 +330,16 @@ export function buildQueryReport(
       visibleSearches: all,
       visibleWithoutLikelyAutomated: sum(rest),
       likelyAutomated: { ...auto, shareOfPropertyImpressions: share(auto.impressions, input.totals.impressions) },
-      anonymised: {
-        clicks: Math.max(0, input.totals.clicks - all.clicks),
-        impressions: Math.max(0, input.totals.impressions - all.impressions),
-        shareOfPropertyImpressions: share(
-          Math.max(0, input.totals.impressions - all.impressions),
-          input.totals.impressions
-        ),
-      },
+      anonymised: input.queryRowsTruncated
+        ? undefined
+        : {
+            clicks: Math.max(0, input.totals.clicks - all.clicks),
+            impressions: Math.max(0, input.totals.impressions - all.impressions),
+            shareOfPropertyImpressions: share(
+              Math.max(0, input.totals.impressions - all.impressions),
+              input.totals.impressions
+            ),
+          },
     },
     intents: INTENTS.map((intent) => {
       const mine = items.filter((i) => i.intent === intent);
@@ -288,11 +355,8 @@ export function buildQueryReport(
           .map(brief),
       };
     }),
-    likelyAutomatedSearches: flagged.slice(0, p.limit).map(withSignals),
-    zeroClickNotFlagged: {
-      count: suspectsNotFlagged.length,
-      searches: suspectsNotFlagged.slice(0, p.limit).map(withSignals),
-    },
+    likelyAutomatedSearches: capped(flagged),
+    zeroClickNotFlagged: capped(suspectsNotFlagged),
   };
 }
 
@@ -307,15 +371,17 @@ interface SignalScope {
 
 /** The breakdowns behind the signals. Web search only: the expected clicks are for web results. */
 async function fetchSignalRows(svc: GscService, scope: SignalScope) {
-  const [countryDevice, date] = await Promise.all([
+  const [countryDevice, date, site] = await Promise.all([
     fetchAllRows(svc, { ...scope, dimensions: ["query", "country", "device"] }),
     fetchAllRows(svc, { ...scope, dimensions: ["query", "date"] }),
+    fetchAllRows(svc, { ...scope, dimensions: ["country", "device"] }),
   ]);
   const settled = daysAgo(FRESH_DAYS);
   return {
     countryDeviceRows: countryDevice.rows,
     dateRows: date.rows.filter((r) => (r.date ?? "") <= settled),
-    truncated: countryDevice.truncated || date.truncated,
+    siteRows: site.rows,
+    truncated: countryDevice.truncated || date.truncated || site.truncated,
   };
 }
 
@@ -326,42 +392,74 @@ export interface AutomatedSearch {
   signals: AutomationSignals;
 }
 
+export interface AutomationLookup {
+  searches: AutomatedSearch[];
+  /** Set when the lookup failed; nothing was judged. */
+  error?: string;
+  /** The row limit was reached, so some searches or signals are missing. */
+  incomplete: boolean;
+}
+
 /** gsc_query_report's default for minImpressions, used when other reports leave searches out. */
 export const DEFAULT_MIN_IMPRESSIONS = 100;
 
 /**
  * Likely automated searches for the period, biggest first. Pass `queryResult` when the
- * query-only rows for the same scope are already loaded.
+ * query-only rows for the same scope are already loaded. Never rejects: this is an optional
+ * filter, so a failure must not take down the report that uses it.
  */
 export async function findLikelyAutomated(
   svc: GscService,
   scope: SignalScope,
   queryResult?: QueryResult
-): Promise<AutomatedSearch[]> {
-  const { rows } = queryResult ?? (await fetchAllRows(svc, { ...scope, dimensions: ["query"] }));
+): Promise<AutomationLookup> {
+  try {
+    return await lookUpAutomated(svc, scope, queryResult);
+  } catch (e) {
+    return { searches: [], error: (e as Error)?.message || String(e), incomplete: false };
+  }
+}
+
+async function lookUpAutomated(svc: GscService, scope: SignalScope, queryResult?: QueryResult): Promise<AutomationLookup> {
+  const { rows, truncated } = queryResult ?? (await fetchAllRows(svc, { ...scope, dimensions: ["query"] }));
   const suspects = rows.filter((r) => passesGate(r, DEFAULT_MIN_IMPRESSIONS));
-  if (!suspects.length) return [];
+  if (!suspects.length) return { searches: [], incomplete: truncated };
   const signalRows = await fetchSignalRows(svc, scope);
   const countryDevice = groupByQuery(signalRows.countryDeviceRows);
   const dates = groupByQuery(signalRows.dateRows);
-  return suspects
+  const site = siteMix(signalRows.siteRows);
+  const searches = suspects
     .map((r) => {
       const query = r.query ?? "";
-      const verdict = automationVerdict(r, countryDevice.get(query) ?? [], dates.get(query) ?? [], DEFAULT_MIN_IMPRESSIONS);
+      const verdict = automationVerdict(r, countryDevice.get(query) ?? [], dates.get(query) ?? [], site, DEFAULT_MIN_IMPRESSIONS);
       return { query, impressions: r.impressions, position: r.position, verdict };
     })
     .filter((s) => s.verdict.likelyAutomated)
     .sort((a, b) => b.impressions - a.impressions)
     .map(({ verdict, ...s }) => ({ ...s, signals: verdict.signals }));
+  return { searches, incomplete: truncated || signalRows.truncated };
 }
 
 /** What a report left out, so nothing disappears silently. Impressions are per search, not per page. */
-export function describeLeftOut(searches: AutomatedSearch[]) {
+export function describeLeftOut(lookup: AutomationLookup, searches = lookup.searches) {
+  const notes = lookup.error
+    ? ["NOT CHECKED: looking for automated searches failed, so nothing was left out and some rows here may be automated."]
+    : [
+        searches.length
+          ? "Left out because they look automated: a judgement from the listed signals, never proof. Set excludeLikelyAutomated to false to include them."
+          : "No search that belongs in this report was judged likely automated.",
+        ...(lookup.incomplete
+          ? ["Row limit reached: some searches could not be judged, so automated ones may still be included. Use fewer days."]
+          : []),
+      ];
   return {
+    checked: !lookup.error,
+    allJudged: !lookup.error && !lookup.incomplete,
     count: searches.length,
     impressions: searches.reduce((n, s) => n + s.impressions, 0),
     searches,
-    note: "Left out because they look automated: a judgement from the listed signals, never proof. Set excludeLikelyAutomated to false to include them.",
+    error: lookup.error,
+    note: notes.join(" "),
   };
 }
 
@@ -401,6 +499,8 @@ export async function queryReport(
         countryDeviceRows: signalRows.countryDeviceRows,
         dateRows: signalRows.dateRows,
         pageRows: byPage.rows,
+        siteRows: signalRows.siteRows,
+        queryRowsTruncated: byQuery.truncated,
       },
       { brand, rivals, minImpressions: p.minImpressions, limit: p.limit }
     ),

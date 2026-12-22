@@ -31,8 +31,15 @@ async function safe<T>(fn: () => Promise<T>): Promise<T | { error: string }> {
 }
 const ok = <T>(v: T | { error: string }): v is T => !(v && typeof v === "object" && "error" in v);
 
-const leftOutText = (r: { likelyAutomatedLeftOut?: { count: number } }) =>
-  r.likelyAutomatedLeftOut?.count ? ` (${r.likelyAutomatedLeftOut.count} likely automated searches left out)` : "";
+function leftOutText({ likelyAutomatedLeftOut: l }: { likelyAutomatedLeftOut?: ReturnType<typeof describeLeftOut> }) {
+  if (!l) return "";
+  if (!l.checked) return " (not checked for automated searches: the lookup failed)";
+  const parts = [
+    ...(l.count ? [`${l.count} likely automated searches left out`] : []),
+    ...(l.allJudged ? [] : ["some searches could not be judged for automation"]),
+  ];
+  return parts.length ? ` (${parts.join("; ")})` : "";
+}
 
 /** Runs every analysis and returns one prioritized action list. */
 export async function fullSiteAudit(
@@ -58,7 +65,7 @@ export async function fullSiteAudit(
 
   const [overviewRows, automated, totals, compare, coverage, dupes, lowCtr, striking, cannibal, sections] = await Promise.all([
     queryRows,
-    safe(async () => (automatedSearches ? describeLeftOut(await automatedSearches) : undefined)),
+    automatedSearches,
     fetchTotals(svc, { ...base, dimensions: [] }),
     safe(() => comparePeriods(svc, { siteUrl: site, dimension: "page", days: p.days, minImpressions: 10, limit: L })),
     safe(() => coverageReportFromCache(svc, { siteUrl: site, withAnalytics: true, analyticsDays: 90, listLimit: L })),
@@ -247,7 +254,7 @@ export async function fullSiteAudit(
     overview: {
       totals,
       anonymizedImpressionShare: anonShare,
-      likelyAutomatedLeftOut: automated,
+      likelyAutomatedLeftOut: automated && describeLeftOut(automated),
       brandSplit: splitBrand(overviewRows.rows, defaultBrandRegex(site)),
       vsPrevious: ok(compare) ? compare.totalsDelta : compare,
     },
