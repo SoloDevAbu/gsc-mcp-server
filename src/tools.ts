@@ -69,14 +69,14 @@ export function registerTools(server: McpServer, svc: GscService) {
 
   tool(
     "gsc_find_low_ctr_opportunities",
-    "Find top-10 query+page pairs whose CTR is below the expected CTR for their position, ranked by missed clicks. Fix with better titles/meta descriptions.",
+    "Find top-10 query+page pairs whose CTR is below the expected CTR for their position, ranked by missed clicks. Likely automated searches are left out and listed. Fix with better titles/meta descriptions.",
     S.LowCtrOpportunitiesSchema,
     (a) => findLowCtr(svc, a)
   );
 
   tool(
     "gsc_find_striking_distance_keywords",
-    "Find queries ranking 4-20 mapped to landing pages, with clicks gained at top-3, other queries on the same page, and a per-page summary.",
+    "Find queries ranking 4-20 mapped to landing pages, with clicks gained at top-3, other queries on the same page, and a per-page summary. Likely automated searches are left out and listed.",
     S.StrikingDistanceSchema,
     (a) => findStrikingDistance(svc, a)
   );

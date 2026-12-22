@@ -5,7 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { GscService } from "./gsc-client.js";
 import { registerTools } from "./tools.js";
 
-const server = new McpServer({ name: "gsc-mcp-server", version: "2.1.0" });
+const server = new McpServer({ name: "gsc-mcp-server", version: "2.2.0" });
 registerTools(server, new GscService());
 
 async function main() {

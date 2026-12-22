@@ -110,8 +110,8 @@ If you'd rather not use `.env`, add `"env": { "GOOGLE_APPLICATION_CREDENTIALS": 
 |---|---|
 | `gsc_list_sites` | Properties the service account can access, with permission level |
 | `gsc_search_analytics` | Every row (auto-paginated), fresh data, **totals**, **anonymized-query share**, brand split. Dimensions: `query`, `page`, `country`, `device`, `searchAppearance`, `date`, `hour`. Types: `web`, `image`, `video`, `news`, `discover`, `googleNews` |
-| `gsc_find_low_ctr_opportunities` | Top-10 rankings whose CTR is below the **expected CTR for their position**, ranked by missed clicks |
-| `gsc_find_striking_distance_keywords` | Queries at positions 4–20 with their landing page, clicks they'd gain in the top 3, and other queries on the same page |
+| `gsc_find_low_ctr_opportunities` | Top-10 rankings whose CTR is below the **expected CTR for their position**, ranked by missed clicks. Leaves out likely automated searches |
+| `gsc_find_striking_distance_keywords` | Queries at positions 4–20 with their landing page, clicks they'd gain in the top 3, and other queries on the same page. Leaves out likely automated searches |
 | `gsc_inspect_url` | Full URL Inspection: coverage, Google vs declared canonical, sitemaps, crawl info, rich-result items and issues, plus **warnings** |
 | `gsc_manage_sitemaps` | List, submit or delete sitemaps |
 
@@ -148,6 +148,8 @@ If you'd rather not use `.env`, add `"env": { "GOOGLE_APPLICATION_CREDENTIALS": 
 - unusually steady daily volume in its busiest 7 days (standard deviation at most 25% of the mean)
 
 It is a judgement, never proof: a weak title or an answer shown on the results page can also mean zero clicks. Every flagged search is returned with its signals, and so are zero-click searches that met the first test but not the second (`zeroClickNotFlagged`). Rare searches that Google anonymises are counted in the property totals but can't be classified. Counts come from query-only rows, because adding device, country or date changes the numbers.
+
+`gsc_find_low_ctr_opportunities`, `gsc_find_striking_distance_keywords` and `gsc_full_site_audit` leave these searches out by default, because a better title wins no clicks from an automated tool. What was left out, with its impressions and signals, is in `likelyAutomatedLeftOut`. Set `excludeLikelyAutomated: false` to keep them in. Only web search is judged, and totals, sections and period comparisons still include them.
 
 Intent comes from wording. "Competitor alternatives" means rival launch platforms such as Product Hunt or BetaList (change the list with `competitorRegex`); "alternatives to docker" is developer-tool research.
 
@@ -228,7 +230,7 @@ For a permanent, unlimited copy straight from Google, also turn on **Search Cons
 | `Permission denied … needs Full` | Change the service account to **Full** in GSC → Users and permissions |
 | `User does not have sufficient permission` on GA4 | Add the service account as Viewer in GA4 and enable the Analytics Data API |
 | `PageSpeed quota exceeded` | Set `PSI_API_KEY` |
-| Server doesn't connect within the client's time limit (30 s in some clients) | Update to 2.1.0 or later and rebuild; older versions loaded every Google API at startup, which can take over 30 s on a cold disk |
+| Server doesn't connect within the client's time limit (30 s in some clients) | Update to 2.2.0 or later and rebuild; older versions loaded every Google API at startup, which can take over 30 s on a cold disk |
 | A tool isn't listed | Its env var isn't set, or the client wasn't restarted |
 | Audit stops partway | You hit the daily inspection quota. Run it again tomorrow; nothing is lost. |
 

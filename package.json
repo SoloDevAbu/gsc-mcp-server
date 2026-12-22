@@ -1,6 +1,6 @@
 {
   "name": "gsc-mcp-server",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "MCP server for Google Search Console: complete analytics, index coverage audit, canonical/duplicate detection, Core Web Vitals, GA4, Bing and a site crawler for AI coding agents",
   "type": "module",
   "license": "MIT",

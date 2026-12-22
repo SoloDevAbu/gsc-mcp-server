@@ -3,6 +3,7 @@ import {
   AnalyticsRow,
   DataState,
   Metrics,
+  QueryResult,
   defaultBrandRegex,
   fetchAllRows,
   fetchTotals,
@@ -143,6 +144,11 @@ function dailySteadiness(rows: AnalyticsRow[]): AutomationSignals["steadyDaily"]
   };
 }
 
+const expectedClicksFor = (m: Metrics) => (m.impressions * expectedCtrPercent(m.position)) / 100;
+
+const passesGate = (m: Metrics, minImpressions: number) =>
+  m.clicks === 0 && m.impressions >= minImpressions && expectedClicksFor(m) >= AUTOMATION_RULES.minExpectedClicks;
+
 /**
  * Judges one search. `metrics` must come from the query-only row; the country/device and
  * date rows are used only for shares and steadiness, because splitting by more
@@ -155,7 +161,7 @@ export function automationVerdict(
   minImpressions: number
 ): AutomationVerdict {
   const R = AUTOMATION_RULES;
-  const expectedClicks = (metrics.impressions * expectedCtrPercent(metrics.position)) / 100;
+  const expectedClicks = expectedClicksFor(metrics);
   const covered = countryDeviceRows.reduce((a, r) => a + r.impressions, 0);
   const enough = covered > 0 && covered >= metrics.impressions * R.minBreakdownCoverage;
   const device = shares(countryDeviceRows, "device")[0];
@@ -172,8 +178,7 @@ export function automationVerdict(
       : { hit: null },
     steadyDaily: dailySteadiness(dateRows),
   };
-  const passedGate =
-    metrics.clicks === 0 && metrics.impressions >= minImpressions && expectedClicks >= R.minExpectedClicks;
+  const passedGate = passesGate(metrics, minImpressions);
   const signalCount = [signals.oneDevice, signals.twoCountries, signals.steadyDaily].filter((s) => s.hit).length;
   return { passedGate, signalCount, likelyAutomated: passedGate && signalCount >= R.minSignals, signals };
 }
@@ -294,6 +299,72 @@ export function buildQueryReport(
 /** Days Google may still be filling in; left out when judging daily steadiness. */
 const FRESH_DAYS = 3;
 
+interface SignalScope {
+  siteUrl?: string;
+  days: number;
+  dataState?: DataState;
+}
+
+/** The breakdowns behind the signals. Web search only: the expected clicks are for web results. */
+async function fetchSignalRows(svc: GscService, scope: SignalScope) {
+  const [countryDevice, date] = await Promise.all([
+    fetchAllRows(svc, { ...scope, dimensions: ["query", "country", "device"] }),
+    fetchAllRows(svc, { ...scope, dimensions: ["query", "date"] }),
+  ]);
+  const settled = daysAgo(FRESH_DAYS);
+  return {
+    countryDeviceRows: countryDevice.rows,
+    dateRows: date.rows.filter((r) => (r.date ?? "") <= settled),
+    truncated: countryDevice.truncated || date.truncated,
+  };
+}
+
+export interface AutomatedSearch {
+  query: string;
+  impressions: number;
+  position: number;
+  signals: AutomationSignals;
+}
+
+/** gsc_query_report's default for minImpressions, used when other reports leave searches out. */
+export const DEFAULT_MIN_IMPRESSIONS = 100;
+
+/**
+ * Likely automated searches for the period, biggest first. Pass `queryResult` when the
+ * query-only rows for the same scope are already loaded.
+ */
+export async function findLikelyAutomated(
+  svc: GscService,
+  scope: SignalScope,
+  queryResult?: QueryResult
+): Promise<AutomatedSearch[]> {
+  const { rows } = queryResult ?? (await fetchAllRows(svc, { ...scope, dimensions: ["query"] }));
+  const suspects = rows.filter((r) => passesGate(r, DEFAULT_MIN_IMPRESSIONS));
+  if (!suspects.length) return [];
+  const signalRows = await fetchSignalRows(svc, scope);
+  const countryDevice = groupByQuery(signalRows.countryDeviceRows);
+  const dates = groupByQuery(signalRows.dateRows);
+  return suspects
+    .map((r) => {
+      const query = r.query ?? "";
+      const verdict = automationVerdict(r, countryDevice.get(query) ?? [], dates.get(query) ?? [], DEFAULT_MIN_IMPRESSIONS);
+      return { query, impressions: r.impressions, position: r.position, verdict };
+    })
+    .filter((s) => s.verdict.likelyAutomated)
+    .sort((a, b) => b.impressions - a.impressions)
+    .map(({ verdict, ...s }) => ({ ...s, signals: verdict.signals }));
+}
+
+/** What a report left out, so nothing disappears silently. Impressions are per search, not per page. */
+export function describeLeftOut(searches: AutomatedSearch[]) {
+  return {
+    count: searches.length,
+    impressions: searches.reduce((n, s) => n + s.impressions, 0),
+    searches,
+    note: "Left out because they look automated: a judgement from the listed signals, never proof. Set excludeLikelyAutomated to false to include them.",
+  };
+}
+
 export async function queryReport(
   svc: GscService,
   p: {
@@ -310,15 +381,13 @@ export async function queryReport(
   const brand = p.brandRegex ? new RegExp(p.brandRegex, "i") : defaultBrandRegex(siteUrl);
   const rivals = p.competitorRegex ? new RegExp(p.competitorRegex, "i") : RIVAL_PLATFORMS;
   const base = { siteUrl, days: p.days, dataState: p.dataState };
-  const [totals, byQuery, byCountryDevice, byDate, byPage] = await Promise.all([
+  const [totals, byQuery, signalRows, byPage] = await Promise.all([
     fetchTotals(svc, { ...base, dimensions: [] }),
     fetchAllRows(svc, { ...base, dimensions: ["query"] }),
-    fetchAllRows(svc, { ...base, dimensions: ["query", "country", "device"] }),
-    fetchAllRows(svc, { ...base, dimensions: ["query", "date"] }),
+    fetchSignalRows(svc, base),
     fetchAllRows(svc, { ...base, dimensions: ["query", "page"] }),
   ]);
-  const settled = daysAgo(FRESH_DAYS);
-  const truncated = [byQuery, byCountryDevice, byDate, byPage].some((r) => r.truncated);
+  const truncated = [byQuery, signalRows, byPage].some((r) => r.truncated);
 
   return {
     siteUrl,
@@ -329,8 +398,8 @@ export async function queryReport(
       {
         totals,
         queryRows: byQuery.rows,
-        countryDeviceRows: byCountryDevice.rows,
-        dateRows: byDate.rows.filter((r) => (r.date ?? "") <= settled),
+        countryDeviceRows: signalRows.countryDeviceRows,
+        dateRows: signalRows.dateRows,
         pageRows: byPage.rows,
       },
       { brand, rivals, minImpressions: p.minImpressions, limit: p.limit }
