@@ -6,7 +6,7 @@ import { fullSiteAudit } from "./lib/audit.js";
 import { auditIndexCoverage, coverageReportFromCache, inspectOne } from "./lib/coverage.js";
 import { bingBacklinks, bingCrawlIssues, bingPageStats, bingQueryStats } from "./lib/external/bing.js";
 import { crawlSite } from "./lib/external/crawl.js";
-import { ga4LandingPages } from "./lib/external/ga4.js";
+import { ga4Events, ga4LandingPages } from "./lib/external/ga4.js";
 import { indexNowSubmit } from "./lib/external/indexnow.js";
 import { runPsi } from "./lib/external/psi.js";
 import { historyQuery, snapshot } from "./lib/history.js";
@@ -18,6 +18,7 @@ import {
   findStrikingDistance,
   sectionReport,
 } from "./lib/opportunities.js";
+import { queryReport } from "./lib/query-report.js";
 import { getInspections } from "./lib/store.js";
 import * as S from "./schemas.js";
 
@@ -145,6 +146,13 @@ export function registerTools(server: McpServer, svc: GscService) {
     (a) => sectionReport(svc, a)
   );
 
+  tool(
+    "gsc_query_report",
+    "What people really search for: groups searches by intent (brand, competitor alternatives, launch/directory, glossary, developer-tool research, other) and separates searches that are likely automated (zero clicks where clicks were expected, plus one-device, two-country or steady-volume signals). Totals with and without them, and the signals behind each verdict.",
+    S.QueryReportSchema,
+    (a) => queryReport(svc, a)
+  );
+
   // ---------- History ----------
   tool(
     "gsc_snapshot",
@@ -215,6 +223,12 @@ export function registerTools(server: McpServer, svc: GscService) {
       "GA4 landing pages (sessions, engagement, key events/conversions), organic by default, joined with GSC clicks/impressions by path.",
       S.Ga4Schema,
       (a) => ga4LandingPages(svc, a)
+    );
+    tool(
+      "ga4_events",
+      "GA4 people and event counts per event name; pass `events` for an ordered list with zero for missing ones. Independent counts, not an ordered funnel.",
+      S.Ga4EventsSchema,
+      (a) => ga4Events(svc, a)
     );
   }
 

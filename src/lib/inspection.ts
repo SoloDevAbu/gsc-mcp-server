@@ -1,4 +1,4 @@
-import type { searchconsole_v1 } from "googleapis";
+import type { searchconsole_v1 } from "../google-apis.js";
 
 export interface InspectionWarning {
   code:

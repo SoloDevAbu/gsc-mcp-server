@@ -193,6 +193,24 @@ export const SectionReportSchema = z.object({
   limit: Limit(100),
 });
 
+export const QueryReportSchema = z.object({
+  siteUrl: SiteUrlSchema,
+  days: Days(28),
+  minImpressions: z
+    .number()
+    .int()
+    .min(1)
+    .default(100)
+    .describe("A search needs at least this many impressions before it can be flagged as likely automated"),
+  brandRegex: BrandRegex,
+  competitorRegex: z
+    .string()
+    .optional()
+    .describe("Case-insensitive regex naming rival launch platforms (replaces the built-in list: Product Hunt, BetaList, Uneed, ...)"),
+  dataState: z.enum(["all", "final"]).default("all").describe("'all' includes fresh (not yet finalized) data, 'final' only finalized data."),
+  limit: Limit(20).describe("Max searches per list"),
+});
+
 export const SnapshotSchema = z.object({
   siteUrl: SiteUrlSchema,
   searchType: SearchTypeEnum,
@@ -227,6 +245,17 @@ export const Ga4Schema = z.object({
   days: Days(28),
   organicOnly: z.boolean().default(true),
   limit: Limit(50),
+});
+
+export const Ga4EventsSchema = z.object({
+  days: Days(28),
+  organicOnly: z.boolean().default(false).describe("Only sessions from organic search"),
+  events: z
+    .array(z.string().min(1))
+    .max(100)
+    .optional()
+    .describe("Event names to report, in this order; names with no data are returned as zero. Default: all events by people."),
+  limit: Limit(50).describe("Max events when `events` is not given"),
 });
 
 export const BingSchema = z.object({

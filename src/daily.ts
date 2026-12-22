@@ -7,21 +7,14 @@
  * 3. Save the full prioritized audit as JSON: <GSC_DATA_DIR>/reports/YYYY-MM-DD.json
  * Weekly (Mondays) it also crawls the site.
  */
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import "./env.js"; // must stay first: later imports read process.env
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { GscService } from "./gsc-client.js";
 import { fullSiteAudit } from "./lib/audit.js";
 import { auditIndexCoverage } from "./lib/coverage.js";
 import { snapshot } from "./lib/history.js";
 import { dataDir } from "./lib/store.js";
-
-const envFile = join(dirname(fileURLToPath(import.meta.url)), "..", ".env");
-if (existsSync(envFile)) {
-  const preset = { ...process.env };
-  process.loadEnvFile(envFile);
-  Object.assign(process.env, preset);
-}
 
 const dir = dataDir();
 mkdirSync(join(dir, "reports"), { recursive: true });
