@@ -12,6 +12,7 @@ import {
   findStrikingDistance,
   sectionReport,
 } from "./opportunities.js";
+import { describeLeftOut, findLikelyAutomated } from "./query-report.js";
 
 type Severity = "critical" | "high" | "medium" | "low";
 interface Action {
@@ -30,24 +31,56 @@ async function safe<T>(fn: () => Promise<T>): Promise<T | { error: string }> {
 }
 const ok = <T>(v: T | { error: string }): v is T => !(v && typeof v === "object" && "error" in v);
 
+function leftOutText({ likelyAutomatedLeftOut: l }: { likelyAutomatedLeftOut?: ReturnType<typeof describeLeftOut> }) {
+  if (!l) return "";
+  if (!l.checked) return " (not checked for automated searches: the lookup failed)";
+  const parts = [
+    ...(l.count ? [`${l.count} likely automated searches left out`] : []),
+    ...(l.allJudged ? [] : ["some searches could not be judged for automation"]),
+  ];
+  return parts.length ? ` (${parts.join("; ")})` : "";
+}
+
 /** Runs every analysis and returns one prioritized action list. */
 export async function fullSiteAudit(
   svc: GscService,
-  p: { siteUrl?: string; days: number; includeCrawl: boolean; includeCwv: boolean; listLimit: number }
+  p: {
+    siteUrl?: string;
+    days: number;
+    includeCrawl: boolean;
+    includeCwv: boolean;
+    listLimit: number;
+    excludeLikelyAutomated?: boolean;
+  }
 ) {
   const site = await svc.site(p.siteUrl);
   const L = p.listLimit;
   const base = { siteUrl: site, days: p.days };
 
-  const [overviewRows, totals, compare, coverage, dupes, lowCtr, striking, cannibal, sections] = await Promise.all([
-    fetchAllRows(svc, { ...base, dimensions: ["query"] }),
+  // One lookup, shared by the reports below.
+  const queryRows = fetchAllRows(svc, { ...base, dimensions: ["query"] });
+  const exclude = p.excludeLikelyAutomated !== false;
+  const automatedSearches = exclude ? queryRows.then((r) => findLikelyAutomated(svc, base, r)) : undefined;
+  const leaveOut = { excludeLikelyAutomated: exclude, automated: automatedSearches };
+
+  const [overviewRows, automated, totals, compare, coverage, dupes, lowCtr, striking, cannibal, sections] = await Promise.all([
+    queryRows,
+    automatedSearches,
     fetchTotals(svc, { ...base, dimensions: [] }),
     safe(() => comparePeriods(svc, { siteUrl: site, dimension: "page", days: p.days, minImpressions: 10, limit: L })),
     safe(() => coverageReportFromCache(svc, { siteUrl: site, withAnalytics: true, analyticsDays: 90, listLimit: L })),
     safe(() => findDuplicateUrls(svc, { siteUrl: site, days: 90, limit: L })),
-    safe(() => findLowCtr(svc, { ...base, minImpressions: 20, maxPosition: 10, limit: L })),
+    safe(() => findLowCtr(svc, { ...base, ...leaveOut, minImpressions: 20, maxPosition: 10, limit: L })),
     safe(() =>
-      findStrikingDistance(svc, { ...base, minPosition: 4, maxPosition: 20, minImpressions: 10, excludeBrand: true, limit: L })
+      findStrikingDistance(svc, {
+        ...base,
+        ...leaveOut,
+        minPosition: 4,
+        maxPosition: 20,
+        minImpressions: 10,
+        excludeBrand: true,
+        limit: L,
+      })
     ),
     safe(() => findCannibalization(svc, { siteUrl: site, days: 90, minQueryImpressions: 20, minShare: 0.1, excludeBrand: true, limit: L })),
     safe(() => sectionReport(svc, { siteUrl: site, days: 90, limit: 30 })),
@@ -147,7 +180,7 @@ export async function fullSiteAudit(
     actions.push({
       severity: "high",
       area: "CTR",
-      finding: `${lowCtr.count} query/page pairs ranking top-10 get ~${lowCtr.totalMissedClicks} fewer clicks than expected.`,
+      finding: `${lowCtr.count} query/page pairs ranking top-10 get ~${lowCtr.totalMissedClicks} fewer clicks than expected${leftOutText(lowCtr)}.`,
       fix: "Rewrite titles/meta descriptions for the listed pages (see lowCtr.opportunities).",
     });
   }
@@ -155,7 +188,7 @@ export async function fullSiteAudit(
     actions.push({
       severity: "high",
       area: "rankings",
-      finding: `${striking.count} non-brand queries rank 4-20; top pages: ${striking.pageSummary
+      finding: `${striking.count} non-brand queries rank 4-20${leftOutText(striking)}; top pages: ${striking.pageSummary
         .slice(0, 3)
         .map((x) => x.page)
         .join(", ")}.`,
@@ -221,6 +254,7 @@ export async function fullSiteAudit(
     overview: {
       totals,
       anonymizedImpressionShare: anonShare,
+      likelyAutomatedLeftOut: automated && describeLeftOut(automated),
       brandSplit: splitBrand(overviewRows.rows, defaultBrandRegex(site)),
       vsPrevious: ok(compare) ? compare.totalsDelta : compare,
     },

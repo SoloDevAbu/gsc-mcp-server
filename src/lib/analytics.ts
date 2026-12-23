@@ -1,4 +1,4 @@
-import type { searchconsole_v1 } from "googleapis";
+import type { searchconsole_v1 } from "../google-apis.js";
 import type { GscService } from "../gsc-client.js";
 import { getDefaultDateRange } from "./dates.js";
 

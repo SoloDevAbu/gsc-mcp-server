@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEFAULT_MIN_IMPRESSIONS } from "./lib/query-report.js";
 
 export const SiteUrlSchema = z
   .string()
@@ -38,6 +39,10 @@ const BrandRegex = z
   .string()
   .optional()
   .describe("Case-insensitive regex for brand queries (default: GSC_BRAND_REGEX, else derived from the property domain).");
+const ExcludeAutomated = z
+  .boolean()
+  .default(true)
+  .describe("Leave out searches that look automated (web search only, see gsc_query_report). What was left out is always listed.");
 const ExcludeBrand = z.boolean().default(false).describe("Exclude brand queries");
 
 export const FilterSchema = z.object({
@@ -88,6 +93,7 @@ export const LowCtrOpportunitiesSchema = z.object({
     .max(100)
     .optional()
     .describe("Optional flat CTR cutoff. If omitted, rows are compared to the expected CTR for their position."),
+  excludeLikelyAutomated: ExcludeAutomated,
   excludeBrand: ExcludeBrand,
   brandRegex: BrandRegex,
   searchType: SearchTypeEnum,
@@ -101,6 +107,7 @@ export const StrikingDistanceSchema = z.object({
   minPosition: z.number().min(1).default(4).describe("Minimum average position"),
   maxPosition: z.number().max(100).default(20).describe("Maximum average position"),
   minImpressions: z.number().int().min(1).default(10).describe("Minimum impressions over the period"),
+  excludeLikelyAutomated: ExcludeAutomated,
   excludeBrand: ExcludeBrand,
   brandRegex: BrandRegex,
   searchType: SearchTypeEnum,
@@ -193,6 +200,24 @@ export const SectionReportSchema = z.object({
   limit: Limit(100),
 });
 
+export const QueryReportSchema = z.object({
+  siteUrl: SiteUrlSchema,
+  days: Days(28),
+  minImpressions: z
+    .number()
+    .int()
+    .min(1)
+    .default(DEFAULT_MIN_IMPRESSIONS)
+    .describe("A search needs at least this many impressions before it can be flagged as likely automated"),
+  brandRegex: BrandRegex,
+  competitorRegex: z
+    .string()
+    .optional()
+    .describe("Case-insensitive regex naming rival launch platforms (replaces the built-in list: Product Hunt, BetaList, Uneed, ...)"),
+  dataState: z.enum(["all", "final"]).default("all").describe("'all' includes fresh (not yet finalized) data, 'final' only finalized data."),
+  limit: Limit(20).describe("Max searches per list"),
+});
+
 export const SnapshotSchema = z.object({
   siteUrl: SiteUrlSchema,
   searchType: SearchTypeEnum,
@@ -229,6 +254,17 @@ export const Ga4Schema = z.object({
   limit: Limit(50),
 });
 
+export const Ga4EventsSchema = z.object({
+  days: Days(28),
+  organicOnly: z.boolean().default(false).describe("Only sessions from organic search"),
+  events: z
+    .array(z.string().min(1))
+    .max(100)
+    .optional()
+    .describe("Event names to report, in this order; names with no data are returned as zero. Default: all events by people."),
+  limit: Limit(50).describe("Max events when `events` is not given"),
+});
+
 export const BingSchema = z.object({
   siteUrl: z.string().optional().describe("Bing site URL (default BING_SITE_URL)"),
   limit: Limit(100),
@@ -261,5 +297,6 @@ export const FullAuditSchema = z.object({
   days: Days(28),
   includeCrawl: z.boolean().default(false).describe("Also crawl the site (slower)"),
   includeCwv: z.boolean().default(false).describe("Also run PageSpeed on the top 5 pages (slower)"),
+  excludeLikelyAutomated: ExcludeAutomated,
   listLimit: Limit(10),
 });

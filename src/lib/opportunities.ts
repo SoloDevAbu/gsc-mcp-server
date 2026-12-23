@@ -11,6 +11,7 @@ import {
 } from "./analytics.js";
 import { addDays, daysAgo } from "./dates.js";
 import { expectedCtrPercent } from "./ctr-curve.js";
+import { AutomationLookup, describeLeftOut, findLikelyAutomated } from "./query-report.js";
 import { getInspections } from "./store.js";
 import { VARIANT_FIX, VariantIssue, normalizeKey, originOf, preferredOrigin, variantIssues } from "./urls.js";
 
@@ -37,10 +38,39 @@ async function queryPageRows(svc: GscService, p: Base) {
   });
 }
 
+interface ExcludeAutomated {
+  /** Leave out likely automated searches (default true). Only web search can be judged. */
+  excludeLikelyAutomated?: boolean;
+  /** Already found for the same site, days and dataState (the full audit shares one lookup). */
+  automated?: Promise<AutomationLookup>;
+}
+
+/** Query+page rows plus the likely automated searches to leave out. */
+async function rowsAndAutomated(svc: GscService, p: Base & ExcludeAutomated) {
+  const judge = p.excludeLikelyAutomated !== false && (p.searchType ?? "web") === "web";
+  await svc.site(p.siteUrl);
+  const scope = { siteUrl: p.siteUrl, days: p.days, dataState: p.dataState };
+  const [data, lookup] = await Promise.all([
+    queryPageRows(svc, p),
+    judge ? (p.automated ?? findLikelyAutomated(svc, scope)) : undefined,
+  ]);
+  const names = new Set(lookup?.searches.map((a) => a.query));
+  return {
+    data,
+    isAutomated: (r: AnalyticsRow) => names.has(r.query ?? ""),
+    /** Describes the automated searches among rows that would otherwise be in the report. */
+    leftOut: (rows: AnalyticsRow[]) => {
+      if (!lookup) return undefined;
+      const hit = new Set(rows.map((r) => r.query));
+      return describeLeftOut(lookup, lookup.searches.filter((a) => hit.has(a.query)));
+    },
+  };
+}
+
 // ---------- Low CTR (position-aware) ----------
 export async function findLowCtr(
   svc: GscService,
-  p: Base & {
+  p: Base & ExcludeAutomated & {
     minImpressions: number;
     maxPosition: number;
     maxCtrPercent?: number;
@@ -49,8 +79,8 @@ export async function findLowCtr(
     limit: number;
   }
 ) {
-  const data = await queryPageRows(svc, p);
-  const rows = brandFilter(data.siteUrl, data.rows, p.excludeBrand, p.brandRegex)
+  const { data, isAutomated, leftOut } = await rowsAndAutomated(svc, p);
+  const candidates = brandFilter(data.siteUrl, data.rows, p.excludeBrand, p.brandRegex)
     .filter((r) => r.impressions >= p.minImpressions && r.position <= p.maxPosition)
     .map((r) => {
       const expected = expectedCtrPercent(r.position);
@@ -62,7 +92,9 @@ export async function findLowCtr(
         missedClicks,
       };
     })
-    .filter((r) => (p.maxCtrPercent !== undefined ? r.ctrPercent <= p.maxCtrPercent : r.ctrGapPercent > 0))
+    .filter((r) => (p.maxCtrPercent !== undefined ? r.ctrPercent <= p.maxCtrPercent : r.ctrGapPercent > 0));
+  const rows = candidates
+    .filter((r) => !isAutomated(r))
     .sort((a, b) => b.missedClicks - a.missedClicks || b.impressions - a.impressions)
     .slice(0, p.limit)
     .map((r) => ({
@@ -81,6 +113,7 @@ export async function findLowCtr(
     },
     count: rows.length,
     totalMissedClicks: rows.reduce((a, r) => a + r.missedClicks, 0),
+    likelyAutomatedLeftOut: leftOut(candidates.filter(isAutomated)),
     opportunities: rows,
   };
 }
@@ -88,7 +121,7 @@ export async function findLowCtr(
 // ---------- Striking distance ----------
 export async function findStrikingDistance(
   svc: GscService,
-  p: Base & {
+  p: Base & ExcludeAutomated & {
     minPosition: number;
     maxPosition: number;
     minImpressions: number;
@@ -97,19 +130,20 @@ export async function findStrikingDistance(
     limit: number;
   }
 ) {
-  const data = await queryPageRows(svc, p);
-  const all = brandFilter(data.siteUrl, data.rows, p.excludeBrand, p.brandRegex);
+  const { data, isAutomated, leftOut } = await rowsAndAutomated(svc, p);
+  const inRange = (r: AnalyticsRow) =>
+    r.position >= p.minPosition && r.position <= p.maxPosition && r.impressions >= p.minImpressions;
+  const matching = brandFilter(data.siteUrl, data.rows, p.excludeBrand, p.brandRegex);
+  const all = matching.filter((r) => !isAutomated(r));
   const byPage = new Map<string, AnalyticsRow[]>();
-  for (const r of all) {
+  for (const r of matching) {
     const list = byPage.get(r.page ?? "") ?? [];
     list.push(r);
     byPage.set(r.page ?? "", list);
   }
 
   const top3Ctr = expectedCtrPercent(3);
-  const striking = all
-    .filter((r) => r.position >= p.minPosition && r.position <= p.maxPosition && r.impressions >= p.minImpressions)
-    .sort((a, b) => b.impressions - a.impressions);
+  const striking = all.filter(inRange).sort((a, b) => b.impressions - a.impressions);
 
   const opportunities = striking.slice(0, p.limit).map((r) => ({
     ...r,
@@ -118,7 +152,7 @@ export async function findStrikingDistance(
       .filter((o) => o.query !== r.query)
       .sort((a, b) => b.impressions - a.impressions)
       .slice(0, 5)
-      .map((o) => ({ query: o.query, impressions: o.impressions, position: o.position })),
+      .map((o) => ({ query: o.query, impressions: o.impressions, position: o.position, ...(isAutomated(o) && { likelyAutomated: true }) })),
     recommendedAction:
       "Add a dedicated H2/H3 section for this query, deepen entity coverage, add FAQ JSON-LD, and add internal links with descriptive anchors from related pages.",
   }));
@@ -144,6 +178,7 @@ export async function findStrikingDistance(
     dateRange: { startDate: data.startDate, endDate: data.endDate },
     criteria: { positionRange: `${p.minPosition} - ${p.maxPosition}`, minImpressions: p.minImpressions },
     count: opportunities.length,
+    likelyAutomatedLeftOut: leftOut(matching.filter((r) => isAutomated(r) && inRange(r))),
     pageSummary,
     opportunities,
   };

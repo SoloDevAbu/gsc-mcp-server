@@ -76,7 +76,7 @@ cp .env.example .env
 GOOGLE_APPLICATION_CREDENTIALS="/absolute/path/to/service-account.json"
 GSC_DEFAULT_SITE_URL="sc-domain:example.com"   # or "https://www.example.com/" for URL-prefix properties
 ```
-The server reads this `.env` on startup. Values set in your MCP client config take precedence.
+The server reads this `.env` on startup. See [where `.env` is read from](#where-env-is-read-from).
 
 ### 5. Check it works
 ```bash
@@ -110,8 +110,8 @@ If you'd rather not use `.env`, add `"env": { "GOOGLE_APPLICATION_CREDENTIALS": 
 |---|---|
 | `gsc_list_sites` | Properties the service account can access, with permission level |
 | `gsc_search_analytics` | Every row (auto-paginated), fresh data, **totals**, **anonymized-query share**, brand split. Dimensions: `query`, `page`, `country`, `device`, `searchAppearance`, `date`, `hour`. Types: `web`, `image`, `video`, `news`, `discover`, `googleNews` |
-| `gsc_find_low_ctr_opportunities` | Top-10 rankings whose CTR is below the **expected CTR for their position**, ranked by missed clicks |
-| `gsc_find_striking_distance_keywords` | Queries at positions 4–20 with their landing page, clicks they'd gain in the top 3, and other queries on the same page |
+| `gsc_find_low_ctr_opportunities` | Top-10 rankings whose CTR is below the **expected CTR for their position**, ranked by missed clicks. Leaves out likely automated searches |
+| `gsc_find_striking_distance_keywords` | Queries at positions 4–20 with their landing page, clicks they'd gain in the top 3, and other queries on the same page. Leaves out likely automated searches |
 | `gsc_inspect_url` | Full URL Inspection: coverage, Google vs declared canonical, sitemaps, crawl info, rich-result items and issues, plus **warnings** |
 | `gsc_manage_sitemaps` | List, submit or delete sitemaps |
 
@@ -124,6 +124,7 @@ If you'd rather not use `.env`, add `"env": { "GOOGLE_APPLICATION_CREDENTIALS": 
 | `gsc_compare_periods` | Period over period: totals delta, gainers/losers, position movers, new and lost queries or pages |
 | `gsc_find_cannibalization` | Queries split across pages, separating URL-variant duplicates from real cannibalization |
 | `gsc_section_report` | Performance per section or subdomain (or custom regex groups); sections with zero clicks |
+| `gsc_query_report` | What people really search for: searches grouped by **intent** (brand, competitor alternatives, launch/directory, glossary, developer-tool research, other), with **likely automated** searches separated out. Totals with and without them, and the signals behind each verdict ([details](#query-report)) |
 | `gsc_snapshot` | Saves daily `date × query × page` rows and totals to SQLite (first run backfills 16 months) |
 | `gsc_history_query` | Reads stored history by date, week, month, query or page |
 | `gsc_full_site_audit` | Runs everything and returns **one prioritized action list** |
@@ -134,12 +135,28 @@ If you'd rather not use `.env`, add `"env": { "GOOGLE_APPLICATION_CREDENTIALS": 
 | `psi_audit_url`, `cwv_audit_top_pages`: Lighthouse lab plus real-user Core Web Vitals | `PSI_API_KEY` (recommended; the keyless quota is tiny) |
 | `site_crawl_audit`: status codes, noindex, canonicals, titles, meta descriptions, H1s, thin content, JSON-LD, orphan and weakly linked pages, links to non-preferred URL variants | nothing |
 | `ga4_landing_pages`: sessions, engagement and key events per landing page, joined with GSC clicks | `GA4_PROPERTY_ID` |
+| `ga4_events`: people and event counts per event name, or an ordered `events` list with zero for missing ones. Independent counts, **not** an ordered funnel | `GA4_PROPERTY_ID` |
 | `bing_query_stats`, `bing_page_stats`, `bing_backlinks`, `bing_crawl_issues` | `BING_WEBMASTER_API_KEY`, `BING_SITE_URL` |
 | `indexnow_submit`: push URLs to Bing and Yandex (`fromCoverage: true` sends every not-indexed URL) | `INDEXNOW_KEY` |
 
 **No public API offers these:** manual actions, security issues, crawl stats (use your server logs), Google's Links report (use `bing_backlinks`), and an AI Overviews traffic split.
 
+### Query report
+`gsc_query_report` flags a search as **likely automated** only when it had **zero clicks**, at least `minImpressions` (default 100) and at least 10 expected clicks for its position, **and** at least two of these hold:
+- 95% or more of impressions on one device type, and at least 10 points above the rest of the site's share for that device
+- 70% or more from two countries, and at least 25 points above the rest of the site's share for those countries
+- unusually steady daily volume in its busiest 7 days (standard deviation at most 25% of the mean)
+
+When the site itself is already that concentrated (a local or mostly mobile site, say), the device or country signal is `null`, meaning it can't tell, and doesn't count.
+
+It is a judgement, never proof: a weak title or an answer shown on the results page can also mean zero clicks. Flagged searches are listed with their signals (`likelyAutomatedSearches`), and so are zero-click searches that met the first test but not the second (`zeroClickNotFlagged`). Each list shows the biggest `limit` searches (default 20), with the full `count` and how many were `omitted`; the totals always include all of them. Rare searches that Google anonymises are counted in the property totals but can't be classified. Counts come from query-only rows, because adding device, country or date changes the numbers.
+
+`gsc_find_low_ctr_opportunities`, `gsc_find_striking_distance_keywords` and `gsc_full_site_audit` leave these searches out by default, because a better title wins no clicks from an automated tool. What was left out, with its impressions and signals, is in `likelyAutomatedLeftOut`. Striking distance still shows them under `otherQueriesForPage`, marked `likelyAutomated`. If the check fails, the report carries on without leaving anything out and says `checked: false`; if the row limit is reached, `allJudged` is `false`. Set `excludeLikelyAutomated: false` to keep them in. Only web search is judged, and totals, sections and period comparisons still include them.
+
+Intent comes from wording. "Competitor alternatives" means rival launch platforms such as Product Hunt or BetaList (change the list with `competitorRegex`); "alternatives to docker" is developer-tool research.
+
 ### Example prompts
+- *"Run `gsc_query_report` for 28 days. How do launch-related searches do without the automated ones?"*
 - *"Run `gsc_audit_index_coverage`, then tell me why pages aren't indexed and fix what's in this repo."*
 - *"Use `gsc_find_low_ctr_opportunities` and rewrite the titles and meta descriptions for the top 10 pages."*
 - *"Compare the last 28 days to the previous 28 by page. What dropped and why?"*
@@ -148,6 +165,14 @@ If you'd rather not use `.env`, add `"env": { "GOOGLE_APPLICATION_CREDENTIALS": 
 ## Configuration
 
 All variables can go in `.env` or your MCP client's `env` block.
+
+### Where `.env` is read from
+- The file is `.env` in the project folder, next to `dist/`. The folder you start the client from doesn't matter, and no other `.env` is read.
+- Variables that are already set, by the MCP client's `env` block or the shell, win over `.env`. This includes empty ones: `"PSI_API_KEY": ""` in the client config hides the value in `.env`.
+- A git worktree or second clone has its own `dist/`, so it looks for its own `.env`. To reuse another one without copying it: `node --env-file=/path/to/.env dist/index.js`.
+- It is read once, at startup. Reconnect the server after changing it.
+
+### Variables
 
 | Variable | Required | Description |
 |---|---|---|
@@ -207,6 +232,7 @@ For a permanent, unlimited copy straight from Google, also turn on **Search Cons
 | `Permission denied … needs Full` | Change the service account to **Full** in GSC → Users and permissions |
 | `User does not have sufficient permission` on GA4 | Add the service account as Viewer in GA4 and enable the Analytics Data API |
 | `PageSpeed quota exceeded` | Set `PSI_API_KEY` |
+| Server doesn't connect within the client's time limit (30 s in some clients) | Update to 2.2.0 or later and rebuild; older versions loaded every Google API at startup, which can take over 30 s on a cold disk |
 | A tool isn't listed | Its env var isn't set, or the client wasn't restarted |
 | Audit stops partway | You hit the daily inspection quota. Run it again tomorrow; nothing is lost. |
 
@@ -214,9 +240,10 @@ For a permanent, unlimited copy straight from Google, also turn on **Search Cons
 ```bash
 pnpm dev          # run from source with tsx (watch)
 pnpm typecheck
+pnpm test         # node:test, synthetic data only, no network
 pnpm build
 ```
-Layout: `src/index.ts` (server), `src/tools.ts` (tool registration), `src/schemas.ts` (zod inputs), `src/gsc-client.ts` (auth and raw API), `src/lib/*` (analytics, inspection, coverage, opportunities, history, store, sitemap, URL helpers), `src/lib/external/*` (PageSpeed, GA4, Bing, IndexNow, crawler), `src/daily.ts` (scheduled job).
+Layout: `src/index.ts` (server), `src/env.ts` (loads `.env`; must be the first import of every entry point), `src/google-apis.ts` (loads single Google APIs on first use; never import the whole `googleapis` package), `src/tools.ts` (tool registration), `src/schemas.ts` (zod inputs), `src/gsc-client.ts` (auth and raw API), `src/lib/*` (analytics, inspection, coverage, opportunities, query report, history, store, sitemap, URL helpers), `src/lib/external/*` (PageSpeed, GA4, Bing, IndexNow, crawler), `src/daily.ts` (scheduled job).
 
 Issues and PRs are welcome.
 
